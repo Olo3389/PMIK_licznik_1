@@ -1,0 +1,29 @@
+Ustawiłem: 
+
+Wyswietlacz: 
+
+PC10: SCK
+PC12: MOSI
+PC9: CS
+PC8: DC 
+PC6: RES
+
+Przyciski: 
+
+PB4: GPIO_EXTI4
+PB5: GPIO_EXTI5
+
+
+Proponuję ustawić kontaktron na TIM2 kanał 1, pin PA0, ustawienia Input Capture, zbocze opadające, podciągnięcie do VCC: 
+
+Prescaler: 79
+Counter Period: 4294967295
+Channel 1: Input Capture direct mode, zbocze opadające, Input Filter 15
+NVIC Settings: włączyć TIM2 global interrupt 
+GPIO Settings usatwić dla PA0 Pull-up 
+
+Pull-up i zbocze opadające bo kontaktron zwiera wejście do masy i napiecie spada do 0 jak magnes przelatuje obok czujnika. 
+
+Żeby nie było drgania zestykow kontaktronu to w kodzie ignorować impulsy krótsze niż kilkadziesiąt milisekund 
+
+spytaj się czata czy to ma sens, pozderko. 

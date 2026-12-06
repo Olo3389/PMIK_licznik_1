@@ -21,7 +21,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "sh1106.h"
+#include "buttons.h"
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -45,7 +47,10 @@
 SPI_HandleTypeDef hspi3;
 
 /* USER CODE BEGIN PV */
-
+	uint8_t  measuring = 0;    /* 1 = pomiar trwa */
+	uint8_t  msg_active = 0;   /* 1 = wyswietlany komunikat START/STOP */
+	uint32_t msg_start = 0;    /* kiedy komunikat sie pojawil */
+	uint32_t last_draw = 0;    /* czas ostatniego odswiezenia ekranu */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -58,7 +63,29 @@ static void MX_SPI3_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+	#define BAR_SEGMENTS   3       /* liczba segmentow paska */
+	#define MSG_MIN_MS     300     /* minimalny czas widocznosci komunikatu */
 
+	/* Ekran z napisem i paskiem; filled = liczba zapelnionych segmentow */
+	static void DrawProgressScreen(const char *text, uint8_t filled)
+	{
+		SH1106_Fill(0);
+
+		/* Napis wysrodkowany nad paskiem */
+		SH1106_DrawString((SH1106_WIDTH - SH1106_StringWidth(text, 1)) / 2, 8, text, 1);
+
+		/* 3 segmenty po 36 px szerokosci z odstepem 6 px: 3*36 + 2*6 = 120 px */
+		for (uint8_t s = 0; s < BAR_SEGMENTS; s++)
+		{
+			uint8_t x = 4 + s * (36 + 6);
+
+			SH1106_FillRect(x, 30, 36, 16, 1);            /* caly segment bialy */
+			if (s >= filled)
+				SH1106_FillRect(x + 1, 31, 34, 14, 0);    /* pusty: srodek czarny, zostaje obrys */
+		}
+
+		SH1106_Update();
+	}
 /* USER CODE END 0 */
 
 /**
@@ -92,7 +119,7 @@ int main(void)
   MX_GPIO_Init();
   MX_SPI3_Init();
   /* USER CODE BEGIN 2 */
-
+  	  SH1106_Init();
   /* USER CODE END 2 */
 
   /* Initialize leds */
@@ -109,6 +136,50 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+	  Button_Update();
+	  uint32_t now = HAL_GetTick();
+
+	  /* Przytrzymanie START: przelacz pomiar i pokaz komunikat */
+		  if (Button_GetEvent(BTN_START) == BTN_EVENT_LONG)
+		  {
+			  measuring = !measuring;
+			  msg_active = 1;
+			  msg_start = now;
+		  }
+
+		  /* Komunikat znika po puszczeniu START, ale nie wczesniej niz po MSG_MIN_MS */
+		  if (msg_active
+		      && Button_HeldTime(BTN_START) == 0
+		      && (now - msg_start) >= MSG_MIN_MS)
+		  {
+		      msg_active = 0;
+		  }
+
+		  /* Odswiezanie ekranu co 50 ms */
+		  if (now - last_draw >= 50)
+		  {
+			  last_draw = now;
+			  uint32_t held = Button_HeldTime(BTN_START);
+
+			  if (msg_active)
+			  {
+				  /* Pomiar wlasnie przelaczony: pelny pasek */
+				  DrawProgressScreen(measuring ? "measure START" : "measure STOP", BAR_SEGMENTS);
+			  }
+			  else if (held > 0 && held < BTN_LONG_MS)
+			  {
+				  /* START trzymany: pasek zapelnia sie z czasem */
+				  uint8_t filled = held * BAR_SEGMENTS / BTN_LONG_MS;
+				  DrawProgressScreen(measuring ? "measure STOP" : "measure START", filled);
+			  }
+			  else
+			  {
+				  /* Zwykly ekran */
+				  SH1106_Fill(0);
+				  SH1106_DrawString(0, 0, measuring ? "Pomiar: TRWA" : "Pomiar: STOP", 1);
+				  SH1106_Update();
+			  }
+		  }
   }
   /* USER CODE END 3 */
 }

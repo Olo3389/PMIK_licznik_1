@@ -4,6 +4,48 @@
   * @file           : main.c
   * @brief          : Main program body
   ******************************************************************************
+   @details
+  * Program mierzy predkosc aktualna, przejechany dystans i predkosc srednia
+  * na podstawie obrotow kola i wyswietla je na wyswietlaczu OLED SH1106.
+  *
+  * Plytka: NUCLEO-L476RG, zegar systemowy 80 MHz.
+  *
+  * MODULY
+  *   sh1106.c  - sterownik wyswietlacza OLED 128x64 (SPI3), bufor obrazu, tekst
+  *   buttons.c - przyciski: eliminacja drgan styku, krotkie klikniecie
+  *               i przytrzymanie (BTN_LONG_MS)
+  *   wheel.c   - pomiar obrotow kola: predkosc, dystans, predkosc srednia
+  *
+  * PODLACZENIE
+  *   Wyswietlacz:  CLK - PC10, MOSI - PC12, CS - PC9, DC - PC8, RES - PC6
+  *   Przycisk MODE  - PB4, przycisk START - PB5 (do GND, pull-up wewnetrzny)
+  *   Impulsy kola:  przycisk B1 na plytce (symulacja, WHEEL_SIM_B1 = 1)
+  *                  albo kontaktron na PA0 (WHEEL_SIM_B1 = 0)
+  *
+  * OBSLUGA
+  *   START przytrzymany przez BTN_LONG_MS - start lub stop pomiaru;
+  *        w trakcie trzymania widac pasek postepu, po zapelnieniu
+  *        komunikat "measure START" albo "measure STOP"
+  *   MODE klikniety w czasie pomiaru - zmiana trybu wyswietlania:
+  *        predkosc aktualna -> dystans -> predkosc srednia
+  *   MODE klikniety bez pomiaru - komunikat "start measure?" przez 2 s
+  *        (bez pomiaru dostepna jest tylko predkosc aktualna)
+  *
+  * DZIALANIE PROGRAMU
+  *   Przerwanie od impulsu kola wywoluje tylko Wheel_Pulse(), ktora zapisuje
+  *   czas obrotu i zwieksza liczniki. Wszystkie obliczenia i rysowanie
+  *   odbywaja sie w petli glownej, ktora w kazdym obiegu:
+  *     1. odczytuje przyciski i zmienia stan programu
+  *        (measuring, display_mode, komunikaty),
+  *     2. wygasza komunikaty, ktorym minal czas,
+  *     3. co DRAW_PERIOD_MS rysuje ekran na podstawie aktualnego stanu.
+  *   Ekran wybierany jest wedlug priorytetu: komunikat START/STOP,
+  *   pasek postepu, komunikat "start measure?", tryb wyswietlania.
+  *   Program nie uzywa HAL_Delay w petli - czasy liczone sa przez
+  *   HAL_GetTick(), dzieki czemu przyciski i pomiar dzialaja bez przerw.
+  *
+  * Autorzy: Gabriela Kowalczuk, Oliwier Rowinski
+  ******************************************************************************
   * @attention
   *
   * Copyright (c) 2026 STMicroelectronics.
@@ -23,6 +65,7 @@
 /* USER CODE BEGIN Includes */
 #include "sh1106.h"
 #include "buttons.h"
+#include "wheel.h"
 #include <stdio.h>
 /* USER CODE END Includes */
 
@@ -47,10 +90,16 @@
 SPI_HandleTypeDef hspi3;
 
 /* USER CODE BEGIN PV */
-	uint8_t  measuring = 0;    /* 1 = pomiar trwa */
-	uint8_t  msg_active = 0;   /* 1 = wyswietlany komunikat START/STOP */
-	uint32_t msg_start = 0;    /* kiedy komunikat sie pojawil */
-	uint32_t last_draw = 0;    /* czas ostatniego odswiezenia ekranu */
+	uint8_t  measuring = 0;      /* 1 = pomiar trwa */
+	uint8_t  display_mode = 0;   /* aktualny tryb wyswietlania (MODE_...) */
+
+	uint8_t  msg_active = 0;     /* 1 = komunikat measure START / STOP */
+	uint32_t msg_start = 0;
+
+	uint8_t  hint_active = 0;    /* 1 = komunikat "start measure?" */
+	uint32_t hint_start = 0;
+
+	uint32_t last_draw = 0;      /* czas ostatniego odswiezenia ekranu */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -63,27 +112,85 @@ static void MX_SPI3_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-	#define BAR_SEGMENTS   3       /* liczba segmentow paska */
-	#define MSG_MIN_MS     300     /* minimalny czas widocznosci komunikatu */
+	#define WHEEL_SIM_B1    1      /* 1 = symulacja przyciskiem B1, 0 = kontaktron */
+
+	/* Tryby wyswietlania */
+	#define MODE_SPEED      0      /* predkosc aktualna */
+	#define MODE_DISTANCE   1      /* dystans */
+	#define MODE_AVG        2      /* predkosc srednia */
+	#define MODE_COUNT      3      /* liczba trybow */
+
+	#define BAR_SEGMENTS    3      /* segmenty paska START/STOP */
+	#define MSG_MIN_MS      300    /* minimalny czas komunikatu START/STOP */
+	#define HINT_TIME_MS    1000   /* czas komunikatu "start measure?" */
+	#define DRAW_PERIOD_MS  50     /* odswiezanie ekranu */
 
 	/* Ekran z napisem i paskiem; filled = liczba zapelnionych segmentow */
 	static void DrawProgressScreen(const char *text, uint8_t filled)
 	{
 		SH1106_Fill(0);
-
-		/* Napis wysrodkowany nad paskiem */
 		SH1106_DrawString((SH1106_WIDTH - SH1106_StringWidth(text, 1)) / 2, 8, text, 1);
 
-		/* 3 segmenty po 36 px szerokosci z odstepem 6 px: 3*36 + 2*6 = 120 px */
 		for (uint8_t s = 0; s < BAR_SEGMENTS; s++)
 		{
 			uint8_t x = 4 + s * (36 + 6);
-
-			SH1106_FillRect(x, 30, 36, 16, 1);            /* caly segment bialy */
+			SH1106_FillRect(x, 30, 36, 16, 1);
 			if (s >= filled)
-				SH1106_FillRect(x + 1, 31, 34, 14, 0);    /* pusty: srodek czarny, zostaje obrys */
+				SH1106_FillRect(x + 1, 31, 34, 14, 0);
 		}
 
+		SH1106_Update();
+	}
+
+	/* Ekran z jedna wartoscia: tytul, duza liczba, jednostka */
+	static void DrawValueScreen(const char *title, const char *value, const char *unit)
+	{
+		SH1106_Fill(0);
+
+		SH1106_DrawString(0, 0, title, 1);
+		if (measuring)
+			SH1106_DrawString(SH1106_WIDTH - SH1106_StringWidth("REC", 1), 0, "REC", 1);
+
+		SH1106_DrawString((SH1106_WIDTH - SH1106_StringWidth(value, 3)) / 2, 20, value, 3);
+		SH1106_DrawString(SH1106_WIDTH - SH1106_StringWidth(unit, 1), 56, unit, 1);
+
+		SH1106_Update();
+	}
+
+	/* Ekran aktualnego trybu wyswietlania */
+	static void DrawModeScreen(void)
+	{
+		char value[12];
+
+		if (display_mode == MODE_SPEED)
+		{
+			uint16_t v = Wheel_GetSpeed_x10();
+			snprintf(value, sizeof(value), "%u.%u", v / 10, v % 10);
+			DrawValueScreen("Predkosc", value, "km/h");
+		}
+		else if (display_mode == MODE_DISTANCE)
+		{
+			uint32_t d = Wheel_GetDistance_m();
+			snprintf(value, sizeof(value), "%lu.%02lu", d / 1000, (d % 1000) / 10);
+			DrawValueScreen("Dystans", value, "km");
+		}
+		else
+		{
+			uint16_t v = Wheel_GetAvgSpeed_x10();
+			snprintf(value, sizeof(value), "%u.%u", v / 10, v % 10);
+			DrawValueScreen("Predkosc srednia", value, "km/h");
+		}
+	}
+
+	/* Komunikat po nacisnieciu MODE, gdy pomiar nie trwa */
+	static void DrawHintScreen(void)
+	{
+		const char *line1 = "start measure?";
+		const char *line2 = "przytrzymaj START";
+
+		SH1106_Fill(0);
+		SH1106_DrawString((SH1106_WIDTH - SH1106_StringWidth(line1, 1)) / 2, 20, line1, 1);
+		SH1106_DrawString((SH1106_WIDTH - SH1106_StringWidth(line2, 1)) / 2, 36, line2, 1);
 		SH1106_Update();
 	}
 /* USER CODE END 0 */
@@ -139,47 +246,75 @@ int main(void)
 	  Button_Update();
 	  uint32_t now = HAL_GetTick();
 
-	  /* Przytrzymanie START: przelacz pomiar i pokaz komunikat */
-		  if (Button_GetEvent(BTN_START) == BTN_EVENT_LONG)
-		  {
-			  measuring = !measuring;
-			  msg_active = 1;
-			  msg_start = now;
-		  }
+	  /* ---------- 1. Obsluga przyciskow ---------- */
 
-		  /* Komunikat znika po puszczeniu START, ale nie wczesniej niz po MSG_MIN_MS */
-		  if (msg_active
-		      && Button_HeldTime(BTN_START) == 0
-		      && (now - msg_start) >= MSG_MIN_MS)
-		  {
-		      msg_active = 0;
-		  }
+	  /* START przytrzymany: wlacz lub wylacz pomiar */
+	  if (Button_GetEvent(BTN_START) == BTN_EVENT_LONG)
+	  {
+	      measuring = !measuring;
 
-		  /* Odswiezanie ekranu co 50 ms */
-		  if (now - last_draw >= 50)
-		  {
-			  last_draw = now;
-			  uint32_t held = Button_HeldTime(BTN_START);
+	      if (measuring)
+	      {
+	          Wheel_TripStart();
+	      }
+	      else
+	      {
+	          Wheel_TripStop();
+	          display_mode = MODE_SPEED;   /* bez pomiaru tylko predkosc aktualna */
+	      }
 
-			  if (msg_active)
-			  {
-				  /* Pomiar wlasnie przelaczony: pelny pasek */
-				  DrawProgressScreen(measuring ? "measure START" : "measure STOP", BAR_SEGMENTS);
-			  }
-			  else if (held > 0 && held < BTN_LONG_MS)
-			  {
-				  /* START trzymany: pasek zapelnia sie z czasem */
-				  uint8_t filled = held * BAR_SEGMENTS / BTN_LONG_MS;
-				  DrawProgressScreen(measuring ? "measure STOP" : "measure START", filled);
-			  }
-			  else
-			  {
-				  /* Zwykly ekran */
-				  SH1106_Fill(0);
-				  SH1106_DrawString(0, 0, measuring ? "Pomiar: TRWA" : "Pomiar: STOP", 1);
-				  SH1106_Update();
-			  }
-		  }
+	      msg_active = 1;
+	      msg_start = now;
+	      hint_active = 0;
+	  }
+
+	  /* MODE klikniety: zmien tryb albo podpowiedz start pomiaru */
+	  if (Button_GetEvent(BTN_MODE) == BTN_EVENT_SHORT)
+	  {
+	      if (measuring)
+	      {
+	          display_mode = (display_mode + 1) % MODE_COUNT;
+	      }
+	      else
+	      {
+	          hint_active = 1;
+	          hint_start = now;
+	      }
+	  }
+
+	  /* ---------- 2. Wygaszanie komunikatow ---------- */
+
+	  if (msg_active && Button_HeldTime(BTN_START) == 0 && (now - msg_start) >= MSG_MIN_MS)
+	      msg_active = 0;
+
+	  if (hint_active && (now - hint_start) >= HINT_TIME_MS)
+	      hint_active = 0;
+
+	  /* ---------- 3. Rysowanie ekranu ---------- */
+
+	  if (now - last_draw >= DRAW_PERIOD_MS)
+	  {
+	      last_draw = now;
+	      uint32_t held = Button_HeldTime(BTN_START);
+
+	      if (msg_active)
+	      {
+	          DrawProgressScreen(measuring ? "measure START" : "measure STOP", BAR_SEGMENTS);
+	      }
+	      else if (held > 0 && held < BTN_LONG_MS)
+	      {
+	          DrawProgressScreen(measuring ? "measure STOP" : "measure START",
+	                             held * BAR_SEGMENTS / BTN_LONG_MS);
+	      }
+	      else if (hint_active)
+	      {
+	          DrawHintScreen();
+	      }
+	      else
+	      {
+	          DrawModeScreen();
+	      }
+	  }
   }
   /* USER CODE END 3 */
 }
@@ -331,7 +466,18 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+	void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+	{
+	#if WHEEL_SIM_B1
+		/* Symulacja: kazde nacisniecie B1 to jeden obrot kola */
+		if (GPIO_Pin == USER_BUTTON_PIN)
+			Wheel_Pulse();
+	#else
+		/* Kontaktron na PA0 skonfigurowanym w CubeMX jako GPIO_EXTI0 */
+		if (GPIO_Pin == GPIO_PIN_0)
+			Wheel_Pulse();
+	#endif
+	}
 /* USER CODE END 4 */
 
 /**

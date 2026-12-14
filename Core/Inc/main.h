@@ -59,16 +59,37 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define KONTAKTRON_EXTIO_Pin GPIO_PIN_0
+#define KONTAKTRON_EXTIO_GPIO_Port GPIOA
+#define KONTAKTRON_EXTIO_EXTI_IRQn EXTI0_IRQn
 #define USART_TX_Pin GPIO_PIN_2
 #define USART_TX_GPIO_Port GPIOA
 #define USART_RX_Pin GPIO_PIN_3
 #define USART_RX_GPIO_Port GPIOA
+#define SPI3_RES_Pin GPIO_PIN_6
+#define SPI3_RES_GPIO_Port GPIOC
+#define SPI3_DS_Pin GPIO_PIN_8
+#define SPI3_DS_GPIO_Port GPIOC
+#define SPI3_CS_Pin GPIO_PIN_9
+#define SPI3_CS_GPIO_Port GPIOC
+#define SPI2_CS_Pin GPIO_PIN_8
+#define SPI2_CS_GPIO_Port GPIOA
+#define GPS_TX_Pin GPIO_PIN_9
+#define GPS_TX_GPIO_Port GPIOA
+#define GPS_RX_Pin GPIO_PIN_10
+#define GPS_RX_GPIO_Port GPIOA
 #define TMS_Pin GPIO_PIN_13
 #define TMS_GPIO_Port GPIOA
 #define TCK_Pin GPIO_PIN_14
 #define TCK_GPIO_Port GPIOA
 #define SWO_Pin GPIO_PIN_3
 #define SWO_GPIO_Port GPIOB
+#define BUTTON_2_Pin GPIO_PIN_4
+#define BUTTON_2_GPIO_Port GPIOB
+#define BUTTON_2_EXTI_IRQn EXTI4_IRQn
+#define BUTTON_1_Pin GPIO_PIN_5
+#define BUTTON_1_GPIO_Port GPIOB
+#define BUTTON_1_EXTI_IRQn EXTI9_5_IRQn
 
 /* USER CODE BEGIN Private defines */
 
